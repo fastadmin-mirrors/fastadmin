@@ -18,8 +18,9 @@ class Api extends Command
         $this
             ->setName('api')
             ->addOption('url', 'u', Option::VALUE_OPTIONAL, 'default api url', '')
-            ->addOption('module', 'm', Option::VALUE_OPTIONAL, 'module name(admin/index/api)', 'api')
-            ->addOption('output', 'o', Option::VALUE_OPTIONAL, 'output index file name', 'api.html')
+            ->addOption('cdnurl', 'd', Option::VALUE_OPTIONAL, 'default cdn url', '')
+            ->addOption('module', 'm', Option::VALUE_OPTIONAL, 'module name(index/api)', 'api')
+            ->addOption('output', 'o', Option::VALUE_OPTIONAL, 'output index file name', '')
             ->addOption('template', 'e', Option::VALUE_OPTIONAL, '', 'index.html')
             ->addOption('force', 'f', Option::VALUE_OPTIONAL, 'force override general file', false)
             ->addOption('title', 't', Option::VALUE_OPTIONAL, 'document title', $site['name'] ?? '')
@@ -36,27 +37,36 @@ class Api extends Command
 
         $force = $input->getOption('force');
         $url = $input->getOption('url');
+        $cdnurl = $input->getOption('cdnurl');
         $language = $input->getOption('language');
         $template = $input->getOption('template');
         if (!preg_match("/^([a-z0-9]+)\.html\$/i", $template)) {
             throw new Exception('template file not correct');
         }
-        $language = $language ? $language : 'zh-cn';
+        $language = $language ?: 'zh-cn';
         $langFile = $apiDir . 'lang' . DS . $language . '.php';
         if (!is_file($langFile)) {
             throw new Exception('language file not found');
         }
         $lang = include_once $langFile;
+
         // 目标目录
-        $output_dir = ROOT_PATH . 'public' . DS;
-        $output_file = $output_dir . $input->getOption('output');
-        if (is_file($output_file) && !$force) {
+        $outputDir = ROOT_PATH . 'runtime' . DS . 'docs' . DS;
+        if (!is_dir($outputDir)) {
+            mkdir($outputDir, 0755, true);
+        }
+        $outputFilename = $input->getOption('output') ?: 'doc_' . date('Ymd_') . strtolower(\fast\Random::alnum(6)) . '.html';
+        if ($outputFilename === 'api.html') {
+            throw new Exception('api.html cannot be used as the output file name');
+        }
+        $outputFile = $outputDir . $outputFilename;
+        if (is_file($outputFile) && !$force) {
             throw new Exception("api index file already exists!\nIf you need to rebuild again, use the parameter --force=true ");
         }
         // 模板文件
-        $template_dir = $apiDir . 'template' . DS;
-        $template_file = $template_dir . $template;
-        if (!is_file($template_file)) {
+        $templateDir = $apiDir . 'template' . DS;
+        $templateFile = $templateDir . $template;
+        if (!is_file($templateFile)) {
             throw new Exception('template file not found');
         }
         // 额外的类
@@ -68,7 +78,6 @@ class Api extends Command
         // 插件
         $addon = $input->getOption('addon');
 
-        $moduleDir = $addonDir = '';
         if ($addon) {
             $addonInfo = get_addon_info($addon);
             if (!$addonInfo) {
@@ -81,9 +90,12 @@ class Api extends Command
         if (!is_dir($moduleDir)) {
             throw new Exception('module not found');
         }
+        if (in_array($module, ['admin', 'common'])) {
+            throw new Exception('module not allowed');
+        }
 
-        if (version_compare(PHP_VERSION, '7.0.0', '<')) {
-            throw new Exception("Requires PHP version 7.0 or newer");
+        if (version_compare(PHP_VERSION, '7.4.0', '<')) {
+            throw new Exception("Requires PHP version 7.4 or newer");
         }
 
         //控制器名
@@ -98,17 +110,25 @@ class Api extends Command
             foreach ($files as $name => $file) {
                 if (!$file->isDir() && $file->getExtension() == 'php') {
                     $filePath = $file->getRealPath();
-                    $classes[] = $this->getClassFromFile($filePath);
+                    $className = $this->getClassFromFile($filePath);
+                    if ($className) {
+                        $classes[] = $className;
+                    }
                 }
             }
         } else {
             foreach ($controller as $index => $item) {
                 $filePath = $moduleDir . Config::get('url_controller_layer') . DS . $item . '.php';
-                $classes[] = $this->getClassFromFile($filePath);
+                $className = $this->getClassFromFile($filePath);
+                if ($className) {
+                    $classes[] = $className;
+                }
             }
         }
 
         $classes = array_unique(array_filter($classes));
+
+        $cdnurl = $cdnurl ?: Config::get('site.cdnurl');
 
         $config = [
             'sitename'    => config('site.name'),
@@ -116,16 +136,19 @@ class Api extends Command
             'author'      => config('site.name'),
             'description' => '',
             'apiurl'      => $url,
+            'cdnurl'      => $cdnurl,
             'language'    => $language,
         ];
 
+        Config::set('view_replace_str.__CDN__', $cdnurl);
         $builder = new Builder($classes);
-        $content = $builder->render($template_file, ['config' => $config, 'lang' => $lang]);
+        $content = $builder->render($templateFile, ['config' => $config, 'lang' => $lang]);
 
-        if (!file_put_contents($output_file, $content)) {
-            throw new Exception('Cannot save the content to ' . $output_file);
+        if (!file_put_contents($outputFile, $content)) {
+            throw new Exception('Cannot save the content to ' . $outputFile);
         }
         $output->info("Build Successed!");
+        $output->info("Docs Location:" . $outputFile);
     }
 
     /**
@@ -141,49 +164,82 @@ class Api extends Command
         $skipNext = false;
         $namespace = '';
         $class = '';
-        foreach (\PhpToken::tokenize(file_get_contents($filename)) as $token) {
-            if (!$token->isIgnorable()) {
-                $name = $token->getTokenName();
-                switch ($name) {
-                    case 'T_NAMESPACE':
-                        $isNamespace = true;
-                        break;
-                    case 'T_EXTENDS':
-                    case 'T_USE':
-                    case 'T_IMPLEMENTS':
-                        $skipNext = true;
-                        break;
-                    case 'T_CLASS':
-                        if ($skipNext) {
-                            $skipNext = false;
+        foreach ($this->tokenizeSource(file_get_contents($filename)) as $token) {
+            list($name, $text) = $token;
+            switch ($name) {
+                case 'T_NAMESPACE':
+                    $isNamespace = true;
+                    break;
+                case 'T_EXTENDS':
+                case 'T_USE':
+                case 'T_IMPLEMENTS':
+                    $skipNext = true;
+                    break;
+                case 'T_CLASS':
+                    if ($skipNext) {
+                        $skipNext = false;
+                    } else {
+                        $getNext = strtolower(substr($name, 2));
+                    }
+                    break;
+                case 'T_NAME_QUALIFIED':
+                case 'T_NS_SEPARATOR':
+                case 'T_STRING':
+                case ';':
+                    if ($isNamespace) {
+                        if ($name == ';') {
+                            $isNamespace = false;
                         } else {
-                            $getNext = strtolower(substr($name, 2));
+                            $namespace .= $text;
                         }
-                        break;
-                    case 'T_NAME_QUALIFIED':
-                    case 'T_NS_SEPARATOR':
-                    case 'T_STRING':
-                    case ';':
-                        if ($isNamespace) {
-                            if ($name == ';') {
-                                $isNamespace = false;
-                            } else {
-                                $namespace .= $token->text;
-                            }
-                        } elseif ($skipNext) {
-                            $skipNext = false;
-                        } elseif ($getNext == 'class') {
-                            $class = $token->text;
-                            $getNext = null;
-                            break 2;
-                        }
-                        break;
-                    default:
+                    } elseif ($skipNext) {
+                        $skipNext = false;
+                    } elseif ($getNext == 'class') {
+                        $class = $text;
                         $getNext = null;
+                        break 2;
+                    }
+                    break;
+                default:
+                    $getNext = null;
+            }
+        }
+        $className = $namespace . '\\' . $class;
+        return preg_match('/([a-z0-9_\\]+)([a-z0-9_]+)$/i', $className) ? $className : '';
+    }
+
+    /**
+     * 词法分析源码，返回 [token 名称, 文本] 列表
+     *
+     * PhpToken 是 PHP8.0 才引入的类，这里做统一封装以兼容 PHP7.4
+     *
+     * @param string $source
+     * @return array
+     */
+    protected function tokenizeSource($source)
+    {
+        $result = [];
+        if (class_exists('\PhpToken')) {
+            foreach (\PhpToken::tokenize($source) as $token) {
+                if ($token->isIgnorable()) {
+                    continue;
+                }
+                $result[] = [$token->getTokenName(), $token->text];
+            }
+        } else {
+            foreach (token_get_all($source) as $token) {
+                if (is_array($token)) {
+                    // 跳过空白与注释，与 PhpToken::isIgnorable() 行为一致
+                    if (in_array($token[0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) {
+                        continue;
+                    }
+                    $result[] = [token_name($token[0]), $token[1]];
+                } else {
+                    // 单字符 token（如 ";") 名称与文本相同
+                    $result[] = [$token, $token];
                 }
             }
         }
-
-        return $namespace . '\\' . $class;
+        return $result;
     }
 }

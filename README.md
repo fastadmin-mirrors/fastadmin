@@ -55,9 +55,9 @@ https://demo.fastadmin.net
 
 问答社区: https://ask.fastadmin.net
 
-Github: https://github.com/karsonzhang/fastadmin
+Github: https://github.com/fastadminnet/fastadmin
 
-Gitee: https://gitee.com/karson/fastadmin
+Gitee: https://gitee.com/fastadminnet/fastadmin
 
 ## 特别鸣谢
 
@@ -88,6 +88,6 @@ FastAdmin遵循Apache2开源协议发布，并提供免费使用。
 
 本项目包含的第三方源码和二进制文件之版权信息另行标注。
 
-版权所有Copyright © 2017-2024 by FastAdmin (https://www.fastadmin.net)
+版权所有Copyright © 2017-2026 by FastAdmin (https://www.fastadmin.net)
 
 All rights reserved。

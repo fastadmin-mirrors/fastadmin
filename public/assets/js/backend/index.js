@@ -333,7 +333,7 @@ define(['jquery', 'bootstrap', 'backend', 'addtabs', 'adminlte', 'form'], functi
 
             // 切换菜单栏
             $(document).on("click", ".sidebar-toggle", function () {
-                setTimeout(function(){
+                setTimeout(function () {
                     var value = $("body").hasClass("sidebar-collapse") ? 1 : 0;
                     setTimeout(function () {
                         $(window).trigger("resize");
@@ -372,13 +372,34 @@ define(['jquery', 'bootstrap', 'backend', 'addtabs', 'adminlte', 'form'], functi
 
             var sidebarExpandOnHover = localStorage.getItem('sidebarExpandOnHover');
             if (sidebarExpandOnHover == '1') {
-                $("[data-enable='expandOnHover']").trigger("click");
+                //需等AdminLTE在DOM ready时执行_init()定义pushMenu后才能触发,否则生产模式下模块加载过快会报错
+                $(function () {
+                    $("[data-enable='expandOnHover']").trigger("click");
+                });
             }
 
             $.each(my_skins, function (i, j) {
                 if ($("body").hasClass(j)) {
                     $(".skin-list li a[data-skin='" + j + "']").parent().addClass("active");
                 }
+            });
+
+            $(document).on("click", "a[href*='index/logout']", function () {
+                var that = this;
+                $.ajax({
+                    type: 'GET', dataType: 'html', url: $(that).attr("href"),
+                    success: function (data, status, xhr) {
+                        Fast.api.ajax({url: $(that).attr("href"), loading: false, data: {__token__: xhr.getResponseHeader('__token__')}}, function (data, ret) {
+                            Layer.msg(ret.msg, {icon: 1, time: 1500}, function () {
+                                location.reload();
+                            });
+                            return false;
+                        });
+                    }, error: function (xhr, type) {
+                        Layer.msg(__('Network error'), {icon: 2});
+                    }
+                });
+                return false;
             });
 
             $(window).resize();

@@ -14,7 +14,7 @@ use think\Validate;
  */
 class User extends Api
 {
-    protected $noNeedLogin = ['login', 'mobilelogin', 'register', 'resetpwd', 'changeemail', 'changemobile', 'third'];
+    protected $noNeedLogin = ['login', 'mobilelogin', 'register', 'resetpwd', 'third'];
     protected $noNeedRight = '*';
 
     public function _initialize()
@@ -75,7 +75,7 @@ class User extends Api
         if (!Validate::regex($mobile, "^1\d{10}$")) {
             $this->error(__('Mobile is incorrect'));
         }
-        if (!Sms::check($mobile, $captcha, 'mobilelogin')) {
+        if (!Sms::check($mobile, $captcha, 'mobilelogin', true)) {
             $this->error(__('Captcha is incorrect'));
         }
         $user = \app\common\model\User::getByMobile($mobile);
@@ -123,12 +123,13 @@ class User extends Api
         if ($mobile && !Validate::regex($mobile, "^1\d{10}$")) {
             $this->error(__('Mobile is incorrect'));
         }
-        $ret = Sms::check($mobile, $code, 'register');
+        $ret = Sms::check($mobile, $code, 'register', true);
         if (!$ret) {
             $this->error(__('Captcha is incorrect'));
         }
         $ret = $this->auth->register($username, $password, $email, $mobile, []);
         if ($ret) {
+            Sms::flush($mobile, 'register');
             $data = ['userinfo' => $this->auth->getUserinfo()];
             $this->success(__('Sign up successful'), $data);
         } else {
@@ -179,8 +180,15 @@ class User extends Api
             }
             $user->nickname = $nickname;
         }
+        if ($avatar) {
+            //判断是否匹配config('upload.cdnurl')开头以及当前$SERVER['HTTP_HOST']开头。
+            if (preg_match('/^' . preg_quote(config('upload.cdnurl') . '/', '/') . '/i', $avatar)
+                || preg_match('/^' . preg_quote(substr(config('upload.savekey'), 0, strpos(config('upload.savekey'), '{')), '/') . '/i', $avatar)
+                || preg_match('/^' . preg_quote($_SERVER['HTTP_HOST'] . '/', '/') . '/i', $avatar)) {
+                $user->avatar = $avatar;
+            }
+        }
         $user->bio = $bio;
-        $user->avatar = $avatar;
         $user->save();
         $this->success();
     }
@@ -206,7 +214,7 @@ class User extends Api
         if (\app\common\model\User::where('email', $email)->where('id', '<>', $user->id)->find()) {
             $this->error(__('Email already exists'));
         }
-        $result = Ems::check($email, $captcha, 'changeemail');
+        $result = Ems::check($email, $captcha, 'changeemail', true);
         if (!$result) {
             $this->error(__('Captcha is incorrect'));
         }
@@ -241,7 +249,7 @@ class User extends Api
         if (\app\common\model\User::where('mobile', $mobile)->where('id', '<>', $user->id)->find()) {
             $this->error(__('Mobile already exists'));
         }
-        $result = Sms::check($mobile, $captcha, 'changemobile');
+        $result = Sms::check($mobile, $captcha, 'changemobile', true);
         if (!$result) {
             $this->error(__('Captcha is incorrect'));
         }
@@ -317,7 +325,7 @@ class User extends Api
             if (!$user) {
                 $this->error(__('User not found'));
             }
-            $ret = Sms::check($mobile, $captcha, 'resetpwd');
+            $ret = Sms::check($mobile, $captcha, 'resetpwd', true);
             if (!$ret) {
                 $this->error(__('Captcha is incorrect'));
             }
@@ -330,7 +338,7 @@ class User extends Api
             if (!$user) {
                 $this->error(__('User not found'));
             }
-            $ret = Ems::check($email, $captcha, 'resetpwd');
+            $ret = Ems::check($email, $captcha, 'resetpwd', true);
             if (!$ret) {
                 $this->error(__('Captcha is incorrect'));
             }

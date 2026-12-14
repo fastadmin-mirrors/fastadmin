@@ -6,6 +6,7 @@
 /public/assets/libs/
 /public/assets/addons/*
 /public/uploads/*
+.DS_Store
 .idea
 composer.lock
 *.log
@@ -16,3 +17,4 @@ composer.lock
 .vscode
 node_modules
 .user.ini
+.tests

@@ -39,6 +39,19 @@ trait Backend
     }
 
     /**
+     * Exclude model primary key fields from submitted update data
+     * @param $params
+     * @return array
+     */
+    protected function preExcludePrimaryKey($params)
+    {
+        foreach ((array)$this->model->getPk() as $key) {
+            unset($params[$key]);
+        }
+        return $params;
+    }
+
+    /**
      * 查看
      *
      * @return string|Json
@@ -156,6 +169,9 @@ trait Backend
             $this->error(__('Parameter %s can not be empty', ''));
         }
         $params = $this->preExcludeFields($params);
+        $pk = $this->model->getPk();
+        $params[$pk] = $row[$pk];
+
         $result = false;
         Db::startTrans();
         try {
@@ -350,19 +366,36 @@ trait Backend
      */
     protected function import()
     {
-        $file = $this->request->request('file');
+        if(!$this->request->isPost()) {
+            $this->error(__('Invalid parameters'));
+        }
+        $file = $this->request->post('file');
         if (!$file) {
             $this->error(__('Parameter %s can not be empty', 'file'));
         }
-        $filePath = ROOT_PATH . DS . 'public' . DS . $file;
-        if (!is_file($filePath)) {
+        //禁止目录穿越及非法字符
+        if (strpos($file, '..') !== false || strpos($file, "\0") !== false || preg_match('/[<>:"|?*\\\\]/', $file)) {
             $this->error(__('No results were found'));
         }
-        //实例化reader
-        $ext = pathinfo($filePath, PATHINFO_EXTENSION);
+        //校验扩展名,只允许表格文件
+        $ext = strtolower(pathinfo($file, PATHINFO_EXTENSION));
         if (!in_array($ext, ['csv', 'xls', 'xlsx'])) {
             $this->error(__('Unknown data format'));
         }
+        $filePath = ROOT_PATH . DS . 'public' . DS . ltrim($file, DS);
+        if (!is_file($filePath)) {
+            $this->error(__('No results were found'));
+        }
+        //二次校验真实路径未越出public目录
+        if (strpos(realpath($filePath), realpath(ROOT_PATH . DS . 'public') . DS) !== 0) {
+            $this->error(__('No results were found'));
+        }
+        //校验文件是否归属当前上传用户
+        $attachment = \app\common\model\Attachment::getByUrl($file);
+        if(!$attachment || $attachment['admin_id'] != $this->auth->id){
+            $this->error(__('No results were found'));
+        }
+        //实例化reader
         if ($ext === 'csv') {
             $file = fopen($filePath, 'r');
             $filePath = tempnam(sys_get_temp_dir(), 'import_csv');
@@ -446,6 +479,29 @@ trait Backend
         }
         if (!$insert) {
             $this->error(__('No rows were updated'));
+        }
+
+        $adminIds = $this->getDataLimitAdminIds();
+        if (is_array($adminIds)) {
+            //开启数据限制时,导入数据的归属不能超出权限范围
+            $pk = $this->model->getPk();
+            $ids = [];
+            //按字符串严格比较,避免TRUE等单元格值宽松匹配
+            $allowIds = array_map('strval', $adminIds);
+            foreach ($insert as $item) {
+                if (!empty($item[$this->dataLimitField]) && !in_array((string)$item[$this->dataLimitField], $allowIds, true)) {
+                    $this->error(__('You have no permission'));
+                }
+                if (isset($item[$pk])) {
+                    $ids[] = $item[$pk];
+                }
+            }
+            //按主键更新的已有记录也必须在权限范围内(包含回收站中的记录),分批查询避免占位符过多
+            foreach (array_chunk(array_unique($ids), 1000) as $chunk) {
+                if (array_diff($this->model->getQuery()->where($pk, 'in', $chunk)->column($this->dataLimitField), $adminIds)) {
+                    $this->error(__('You have no permission'));
+                }
+            }
         }
 
         try {

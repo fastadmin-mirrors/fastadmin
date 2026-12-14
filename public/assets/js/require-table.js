@@ -26,7 +26,7 @@ define(['jquery', 'bootstrap', 'moment', 'moment/locale/zh-cn', 'bootstrap-table
                 },
                 ignoreColumn: [0, 'operate'] //默认不导出第一列(checkbox)与操作(operate)列
             },
-            pageSize: Config.pagesize || localStorage.getItem("pagesize") || 10,
+            pageSize: Config.pagesize || 10,
             pageList: [10, 15, 20, 25, 50, 'All'],
             pagination: true,
             clickToSelect: true, //是否启用点击选中
@@ -108,6 +108,10 @@ define(['jquery', 'bootstrap', 'moment', 'moment/locale/zh-cn', 'bootstrap-table
             }
         },
         api: {
+            // 获取表格对应的分页大小存储键(按表格隔离)
+            pagesizeKey: function (table) {
+                return 'pagesize-' + Config.controllername + '-' + Config.actionname + '-' + (table.$el.attr('id') || '');
+            },
             init: function (defaults, columnDefaults, locales) {
                 defaults = defaults ? defaults : {};
                 columnDefaults = columnDefaults ? columnDefaults : {};
@@ -115,11 +119,41 @@ define(['jquery', 'bootstrap', 'moment', 'moment/locale/zh-cn', 'bootstrap-table
                 $.fn.bootstrapTable.Constructor.prototype.getSelectItem = function () {
                     return this.$selectItem;
                 };
+                // 按表格隔离分页大小：存储键为请求URL(不含查询参数)并附加表格ID，无URL时退回表格ID或控制器名
+                var _init = $.fn.bootstrapTable.Constructor.prototype.init;
+                $.fn.bootstrapTable.Constructor.prototype.init = function () {
+                    // 仅当表格JS未显式指定pageSize时才读取记忆值
+                    if (this.options.pageSize === $.fn.bootstrapTable.defaults.pageSize) {
+                        var pageSize = localStorage.getItem(Table.api.pagesizeKey(this));
+                        if (pageSize === null) {
+                            pageSize = localStorage.getItem('pagesize'); // 兼容旧版全局存储
+                        }
+                        if (pageSize !== null) {
+                            this.options.pageSize = pageSize;
+                        }
+                    }
+                    _init.apply(this, Array.prototype.slice.apply(arguments));
+                };
                 var _onPageListChange = $.fn.bootstrapTable.Constructor.prototype.onPageListChange;
                 $.fn.bootstrapTable.Constructor.prototype.onPageListChange = function () {
                     _onPageListChange.apply(this, Array.prototype.slice.apply(arguments));
-                    localStorage.setItem('pagesize', this.options.pageSize);
+                    localStorage.setItem(Table.api.pagesizeKey(this), this.options.pageSize);
                     return false;
+                };
+                // 修复：pageSize为All时initServer取totalRows作为limit，首次为0、刷新后为上次响应的总数，
+                // 导致新增记录后首次刷新缺行；改为0，服务端(Backend::buildparams)按不限制处理
+                var _initServer = $.fn.bootstrapTable.Constructor.prototype.initServer;
+                $.fn.bootstrapTable.Constructor.prototype.initServer = function (silent, query, url) {
+                    var all = this.options.pageSize === this.options.formatAllRows();
+                    var totalRows;
+                    if (all) {
+                        totalRows = this.options.totalRows;
+                        this.options.totalRows = 0;
+                    }
+                    _initServer.apply(this, Array.prototype.slice.apply(arguments));
+                    if (all) {
+                        this.options.totalRows = totalRows;
+                    }
                 };
                 // 写入bootstrap-table默认配置
                 $.extend(true, $.fn.bootstrapTable.defaults, Table.defaults, defaults);
@@ -131,7 +165,7 @@ define(['jquery', 'bootstrap', 'moment', 'moment/locale/zh-cn', 'bootstrap-table
                         return __('Common search');
                     },
                     formatCommonSubmitButton: function () {
-                        return __('Submit');
+                        return __('Search');
                     },
                     formatCommonResetButton: function () {
                         return __('Reset');
@@ -764,7 +798,7 @@ define(['jquery', 'bootstrap', 'moment', 'moment/locale/zh-cn', 'bootstrap-table
                         suffix = /[\.]?([a-zA-Z0-9]+)$/.exec(value);
                         suffix = suffix ? suffix[1] : 'file';
                         url = Fast.api.fixurl("ajax/icon?suffix=" + suffix);
-                        html.push('<a href="' + value + '" target="_blank"><img src="' + url + '" class="' + classname + '"></a>');
+                        html.push('<a href="' + value + '" target="_blank"><img src="' + url + '" class="' + classname + '" width="30" height="30"></a>');
                     });
                     return html.join(' ');
                 },
@@ -788,6 +822,7 @@ define(['jquery', 'bootstrap', 'moment', 'moment/locale/zh-cn', 'bootstrap-table
                     if (typeof this.custom !== 'undefined') {
                         custom = $.extend(custom, this.custom);
                     }
+                    value = row[this.field] || value;
                     value = value == null || value.length === 0 ? '' : value.toString();
                     var keys = typeof this.searchList === 'object' ? Object.keys(this.searchList) : [];
                     var index = keys.indexOf(value);
@@ -800,6 +835,8 @@ define(['jquery', 'bootstrap', 'moment', 'moment/locale/zh-cn', 'bootstrap-table
                     if (!display) {
                         display = __(value.charAt(0).toUpperCase() + value.slice(1));
                     }
+                    value = Fast.api.escape(value);
+                    display = Fast.api.escape(display);
                     var html = '<span class="text-' + color + '">' + (icon ? '<i class="' + icon + '"></i> ' : '') + display + '</span>';
                     if (this.operate != false) {
                         html = '<a href="javascript:;" class="searchit" data-toggle="tooltip" title="' + __('Click to search %s', display) + '" data-field="' + this.field + '" data-value="' + value + '">' + html + '</a>';
@@ -866,6 +903,15 @@ define(['jquery', 'bootstrap', 'moment', 'moment/locale/zh-cn', 'bootstrap-table
                         value = Fast.api.escape(customValue);
                         field = this.customField;
                     }
+                    if (typeof that.searchList === 'object' && typeof that.searchList.then === 'function') {
+                        $.when(that.searchList).done(function (ret) {
+                            if (ret.data && ret.data.searchlist && $.isArray(ret.data.searchlist)) {
+                                that.searchList = ret.data.searchlist;
+                            } else if (ret.constructor === Array || ret.constructor === Object) {
+                                that.searchList = ret;
+                            }
+                        })
+                    }
                     if (typeof that.searchList === 'object' && typeof that.custom === 'undefined') {
                         var i = 0;
                         var searchValues = Object.values(colorArr);
@@ -879,14 +925,16 @@ define(['jquery', 'bootstrap', 'moment', 'moment/locale/zh-cn', 'bootstrap-table
 
                     //渲染Flag
                     var html = [];
-                    var arr = value != '' ? value.split(',') : [];
+                    var arr = $.isArray(value) ? value : value != '' ? value.split(',') : [];
                     var color, display, label;
                     $.each(arr, function (i, value) {
                         value = value == null || value.length === 0 ? '' : value.toString();
-                        if (value == '')
+                        if (value === '')
                             return true;
                         color = value && typeof colorArr[value] !== 'undefined' ? colorArr[value] : 'primary';
                         display = typeof that.searchList !== 'undefined' && typeof that.searchList[value] !== 'undefined' ? that.searchList[value] : __(value.charAt(0).toUpperCase() + value.slice(1));
+                        value = Fast.api.escape(value);
+                        display = Fast.api.escape(display);
                         label = '<span class="label label-' + color + '">' + display + '</span>';
                         if (that.operate) {
                             html.push('<a href="javascript:;" class="searchit" data-toggle="tooltip" title="' + __('Click to search %s', display) + '" data-field="' + field + '" data-value="' + value + '">' + label + '</a>');

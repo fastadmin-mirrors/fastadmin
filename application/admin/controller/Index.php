@@ -127,15 +127,20 @@ class Index extends Backend
      */
     public function logout()
     {
+
         if ($this->request->isPost()) {
+            // 加强校验referer是否来自服务器，允许referer为空
+            $referer = $this->request->server('HTTP_REFERER');
+            if ($referer && strtolower(parse_url($referer, PHP_URL_HOST)) != strtolower($this->request->host())) {
+                $this->error(__('Invalid request'));
+            }
+
+            $this->token();
             $this->auth->logout();
             Hook::listen("admin_logout_after", $this->request);
             $this->success(__('Logout successful'), 'index/login');
         }
-        $html = "<form id='logout_submit' name='logout_submit' action='' method='post'>" . token() . "<input type='submit' value='ok' style='display:none;'></form>";
-        $html .= "<script>document.forms['logout_submit'].submit();</script>";
-
-        return $html;
+        return $this->view->fetch();
     }
 
 }
