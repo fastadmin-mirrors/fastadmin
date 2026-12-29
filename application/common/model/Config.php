@@ -217,10 +217,16 @@ class Config extends Model
             }
             $config[$value['name']] = $value['value'];
         }
-        file_put_contents(
-            CONF_PATH . 'extra' . DS . 'site.php',
+        $file = CONF_PATH . 'extra' . DS . 'site.php';
+        $result = file_put_contents(
+            $file,
             '<?php' . "\n\nreturn " . var_export($config, true) . ";\n"
         );
+        // 写入后清除该文件的 OPcache，避免 opcache.validate_timestamps=0 时仍加载旧配置
+        // force=true 用于绕过 opcache.file_update_protection（默认 2 秒）对刚写入文件的保护
+        if ($result !== false && function_exists('opcache_invalidate') && ($real = realpath($file)) !== false) {
+            @opcache_invalidate($real, true);
+        }
         return true;
     }
 
